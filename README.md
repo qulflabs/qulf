@@ -29,9 +29,10 @@ If you decide to switch frameworks or databases, you have to rewrite your entire
 
 ### Key Features
 
-* **Framework Agnostic** - Drop it into FastAPI, Litestar, or Django with a single line of code.
+* **Agents as first-class citizens** - An agent isn't simply a user account with a special role or metadata flag. it is an entity with its own identity, credentials, metadata, status, life-cycle and audit logs.
+* **Framework Agnostic** - Drop it into FastAPI, Litestar, Flask or Django with a single line of code.
 * **Database Agnostic** - Seamless SQL and NoSQL support.
-* **Plugin-Driven** - Keep the core light. Add OAuth (GitHub/Google), Magic Links, and TOTP/2FA via plugins.
+* **Plugin-Driven** - Add OAuth, Magic Links, TOTP/2FA and other functionality via plugins.
 * **Secure by Default** - Bulletproof session management, argon2 hashing, and highly configurable Rate Limiting (Sliding Window, Token Bucket).
 * **Typed & Tested** - Built with Pyright Standard typing and enforced ~99% test coverage.
 
@@ -58,7 +59,7 @@ auth = Qulf(
     config=QulfConfig(
         project_name="Qulf FastAPI + SQLAlchemy",
         base_url=BASE_URL,
-        secret_key=<<SECRET_KEY>>,
+        secret_key=SECRET_KEY,
         ...
         ),
     plugins=[...],
@@ -83,20 +84,19 @@ Qulf ships with batteries included. Mix and match to fit your stack:
 
 ### Roadmap (BEYOND STABLE)
 
-Now that the core ecosystem is stable, we are focusing on Developer Experience
-(DX) and frontend integrations:
+After the core ecosystem is stable, we will be focusing on Developer Experience and frontend integrations:
 * [ ] Vanilla JS, React / Next.js SDK (Hooks and server-side utilities).
-* [ ] Admin Dashboard Plugin (A UI to manage users, sessions, and anything related to authentication and authorization).
+* [ ] Admin Dashboard (A UI to manage agent auth, users, social accounts, sessions, and anything related to authentication and authorization).
 * [ ] More OAuth Providers, WAY more!.
 
 ### Contributing
 
-We welcome contributions!, read out [CONTRIBUTING](https://github.com/qulflabs/qulf/blob/main/CONTRIBUTING.md) guide, Qulf uses a modern and fast development stack powered
+We welcome contributions!, read our [CONTRIBUTING](https://github.com/qulflabs/qulf/blob/main/CONTRIBUTING.md) guide, Qulf uses a modern and fast development stack powered
 by Rust-based tools. 
 
 ### Prerequisites
 
-You only need to install mise-en-place. mise will automatically manage Python, 
+You only need to install [mise-en-place](https://github.com/jdx/mise). mise will automatically manage Python, 
 uv, and all environment variables for you.
 
 Dev Setup
@@ -106,8 +106,6 @@ Dev Setup
 ```bash
   git clone https://github.com/qulflabs/qulf.git
 ```
-
-
 
 ```bash
   cd qulf
@@ -168,15 +166,15 @@ The **core** tab is split into three working directories:
 └───────────────────────────┴───────────────────────────────┘
 ```
 
-* **Repository (left):** Primary development terminal for editing, Git, and running `mise` tasks.
-* **web:** Documentation website (Fumadocs / Next.js).
-* **demo:** Example application for manually testing new features.
+* **Repository (left):** Primary development terminal for editing, Git, and running [mise](https://github.com/jdx/mise) tasks.
+* **web:** Documentation website ([Fumadocs](https://github.com/fuma-nama/fumadocs) / [Next.js](https://github.com/vercel/next.js)).
+* **examples:** Example applications for manually testing new features(coming soon!).
 
 The layout also includes:
 
 * Persistent tab and status bars.
 * Built-in tiled and floating layouts for additional panes.
-* A dedicated **tests** tab for running `mise run tests`,       `pytest`, or other long-running commands while you continue development in the main workspace.
+* A dedicated **tests** tab for running `mise run tests`, `pytest`, or other long-running commands while you continue development in the main workspace.
 
 Using this layout keeps documentation, examples, and the core library available at the same time without manually arranging panes every session.
 

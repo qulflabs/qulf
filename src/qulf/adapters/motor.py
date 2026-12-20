@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,6 +20,8 @@ from qulf.types import (
 )
 from qulf.types import Session as QulfSessionType
 from qulf.types import User as QulfUserType
+
+logger = logging.getLogger(__name__)
 
 
 class MotorAdapter(DatabaseAdapter):
@@ -141,6 +144,7 @@ class MotorAdapter(DatabaseAdapter):
         }
         result = await self.user.insert_one(doc)
         doc["_id"] = result.inserted_id
+        logger.debug("Created user id=%s", doc["_id"])
         return self._to_user(doc)
 
     async def update_user(
@@ -149,6 +153,7 @@ class MotorAdapter(DatabaseAdapter):
         try:
             oid = ObjectId(str(user_id))
         except Exception:
+            logger.warning("Cannot update user id=%s: invalid ObjectId", user_id)
             raise ValueError("User not found")
 
         update_data = dict(update_data)
@@ -160,7 +165,9 @@ class MotorAdapter(DatabaseAdapter):
             return_document=True,
         )
         if doc is None:
+            logger.warning("Cannot update user id=%s: not found", user_id)
             raise ValueError("User not found")
+        logger.debug("Updated user id=%s fields=%s", user_id, list(update_data.keys()))
         return self._to_user(doc)
 
     async def delete_user(self, user_id: str, strategy: DeletionStrategy) -> None:
@@ -171,6 +178,7 @@ class MotorAdapter(DatabaseAdapter):
                 {"_id": self._to_object_id(user_id)},
                 {"$set": {"deleted_at": datetime.now(timezone.utc)}},
             )
+        logger.debug("Deleted user id=%s strategy=%s", user_id, strategy.value)
 
     # Session operations
     async def create_session(
@@ -233,6 +241,7 @@ class MotorAdapter(DatabaseAdapter):
         if tokens:
             await self.session.delete_many(query)
 
+        logger.debug("Deleted %d session(s) for user_id=%s", len(tokens), user_id)
         return tokens
 
     # Account (OAuth) operations
@@ -311,10 +320,16 @@ class MotorAdapter(DatabaseAdapter):
     async def assign_role_to_user(self, user_id: str | int, role_name: str) -> None:
         # Verify role exists
         if not await self.role.find_one({"name": role_name}):
+            logger.warning(
+                "Cannot assign role '%s' to user_id=%s: role not found",
+                role_name,
+                user_id,
+            )
             raise ValueError(f"Role '{role_name}' does not exist.")
 
         uid = self._to_object_id(user_id)
         await self.user.update_one({"_id": uid}, {"$addToSet": {"roles": role_name}})
+        logger.debug("Assigned role '%s' to user_id=%s", role_name, user_id)
 
     async def remove_role_from_user(self, user_id: str | int, role_name: str) -> None:
         uid = self._to_object_id(user_id)
@@ -325,13 +340,24 @@ class MotorAdapter(DatabaseAdapter):
     ) -> None:
         # Verify permission exists
         if not await self.permission.find_one({"name": permission_name}):
+            logger.warning(
+                "Cannot grant permission '%s' to role '%s': permission not found",
+                permission_name,
+                role_name,
+            )
             raise ValueError(f"Permission '{permission_name}' does not exist.")
 
         result = await self.role.update_one(
             {"name": role_name}, {"$addToSet": {"permissions": permission_name}}
         )
         if result.matched_count == 0:
+            logger.warning(
+                "Cannot grant permission '%s' to role '%s': role not found",
+                permission_name,
+                role_name,
+            )
             raise ValueError(f"Role '{role_name}' does not exist.")
+        logger.debug("Granted permission '%s' to role '%s'", permission_name, role_name)
 
     async def get_user_roles(self, user_id: str | int) -> list[Role]:
         uid = self._to_object_id(user_id)
@@ -385,6 +411,7 @@ class MotorAdapter(DatabaseAdapter):
         }
         result = await self.passkey.insert_one(doc)
         doc["_id"] = result.inserted_id
+        logger.debug("Created passkey id=%s for user_id=%s", doc["_id"], data.user_id)
         return self._to_passkey(doc)
 
     async def get_passkeys_by_user(self, user_id: str | int) -> list[PasskeyCredential]:
@@ -419,4 +446,6 @@ class MotorAdapter(DatabaseAdapter):
     async def delete_passkey(self, credential_id: str) -> bool:
         """Removes a passkey document. Returns True if a document was deleted."""
         result = await self.passkey.delete_one({"credential_id": credential_id})
-        return result.deleted_count > 0
+        deleted = result.deleted_count > 0
+        logger.debug("Deleted passkey deleted=%s", deleted)
+        return deleted

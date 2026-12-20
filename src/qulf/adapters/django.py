@@ -8,6 +8,7 @@ Applications can use the provided default models or extend the abstract
 mixins to define their own models while keeping compatibility with Qulf.
 """
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +42,8 @@ from qulf.types import (
 from qulf.types import (
     User as QulfUserType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ABSTRACT MODELS
@@ -81,7 +84,6 @@ class SessionMixin(models.Model):
         abstract = True
 
 
-# TODO: Create AccountMixin, RoleMixin, PermissionMixin
 class AccountMixin(models.Model):
     """
     Abstract models for the Qulf Account model.
@@ -342,6 +344,10 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         for table_name, columns in custom_columns.items():
             model = models_map.get(table_name)
             if not model:
+                logger.warning(
+                    "Unknown table '%s' in custom_columns; skipping injection",
+                    table_name,
+                )
                 continue
 
             for col_name, col_type in columns.items():
@@ -362,6 +368,11 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
                     field = models.JSONField(null=True, blank=True)
 
                 field.contribute_to_class(model, col_name)
+                logger.debug(
+                    "Injected custom column '%s.%s' on Django model",
+                    table_name,
+                    col_name,
+                )
 
     async def get_user_by_email(self, email: str) -> QulfUserType | None:
         db_user: Any = await self.user_model.objects.filter(email=email).afirst()
@@ -399,8 +410,10 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             db_user: Any = await self.user_model.objects.acreate(
                 **dump, hashed_password=hashed_password
             )
+            logger.debug("Created user id=%s", db_user.id)
             return self._to_pydantic_user(db_user)
         except IntegrityError:
+            logger.warning("Failed to create user: integrity constraint violation")
             raise QulfException("User already exists")
         except QulfException as e:
             raise e
@@ -410,23 +423,34 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     ) -> QulfUserType:
         user: Any = await self.user_model.objects.filter(id=user_id).afirst()
         if not user:
+            logger.warning("Cannot update user id=%s: not found", user_id)
             raise ValueError("User not found")
         for field, value in update_data.items():
             setattr(user, field, value)
         await user.asave()
+        logger.debug("Updated user id=%s fields=%s", user_id, list(update_data.keys()))
         return self._to_pydantic_user(user)
 
     async def delete_user(self, user_id: str | int, strategy: DeletionStrategy) -> bool:
         user: Any = await self.user_model.objects.filter(id=user_id).afirst()
         if not user:
+            logger.debug("Delete skipped; user id=%s not found", user_id)
             return False
 
         if strategy == DeletionStrategy.HARD:
             deleted_count, _ = await user.adelete()
-            return bool(deleted_count > 0)  # used bool to silence mypy
+            deleted = bool(deleted_count > 0)  # used bool to silence mypy
+            logger.debug(
+                "Deleted user id=%s strategy=%s deleted=%s",
+                user_id,
+                strategy.value,
+                deleted,
+            )
+            return deleted
         else:
             user.deleted_at = timezone.now()
             await user.asave(update_fields=["deleted_at"])
+            logger.debug("Deleted user id=%s strategy=%s", user_id, strategy.value)
             return True
 
     # SESSION MANAGEMENT
@@ -491,6 +515,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         deleted_tokens = await sync_to_async(_get_tokens)()
         if deleted_tokens:
             await self.session_model.objects.filter(token__in=deleted_tokens).adelete()
+        logger.debug(
+            "Deleted %d session(s) for user_id=%s", len(deleted_tokens), user_id
+        )
         return deleted_tokens
 
     async def create_account(self, account_data: AccountCreate) -> QulfAccountType:
@@ -563,12 +590,22 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     async def assign_role_to_user(self, user_id: str | int, role_name: str) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
         if not role:
+            logger.warning(
+                "Cannot assign role '%s' to user_id=%s: role not found",
+                role_name,
+                user_id,
+            )
             raise ValueError(f"Role '{role_name}' does not exist.")
 
         try:
             await self.user_role_model.objects.acreate(user_id=user_id, role_id=role.id)
+            logger.debug("Assigned role '%s' to user_id=%s", role_name, user_id)
         except IntegrityError:
-            pass  # Already assigned
+            logger.debug(
+                "Role '%s' already assigned to user_id=%s; skipping",
+                role_name,
+                user_id,
+            )  # Already assigned
 
     async def remove_role_from_user(self, user_id: str | int, role_name: str) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
@@ -582,20 +619,37 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     ) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
         if not role:
+            logger.warning(
+                "Cannot grant permission '%s' to role '%s': role not found",
+                permission_name,
+                role_name,
+            )
             raise ValueError(f"Role '{role_name}' does not exist.")
 
         permission: Any = await self.permission_model.objects.filter(
             name=permission_name
         ).afirst()
         if not permission:
+            logger.warning(
+                "Cannot grant permission '%s' to role '%s': permission not found",
+                permission_name,
+                role_name,
+            )
             raise ValueError(f"Permission '{permission_name}' does not exist.")
 
         try:
             await self.role_permission_model.objects.acreate(
                 role_id=role.id, permission_id=permission.id
             )
+            logger.debug(
+                "Granted permission '%s' to role '%s'", permission_name, role_name
+            )
         except IntegrityError:
-            pass  # Already assigned
+            logger.debug(
+                "Permission '%s' already granted to role '%s'; skipping",
+                permission_name,
+                role_name,
+            )  # Already assigned
 
     async def get_user_roles(self, user_id: str | int) -> list[QulfRoleType]:
         def _get_roles() -> list[Any]:
@@ -635,6 +689,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             sign_count=data.sign_count,
             name=data.name,
         )
+        logger.debug(
+            "Created passkey id=%s for user_id=%s", db_passkey.id, data.user_id
+        )
         return self._to_pydantic_passkey(db_passkey)
 
     async def get_passkeys_by_user(self, user_id: str | int) -> list[PasskeyCredential]:
@@ -670,4 +727,6 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         deleted_count, _ = await self.passkey_model.objects.filter(
             credential_id=credential_id
         ).adelete()
-        return deleted_count > 0
+        deleted = deleted_count > 0
+        logger.debug("Deleted passkey deleted=%s", deleted)
+        return deleted

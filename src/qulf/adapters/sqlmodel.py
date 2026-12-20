@@ -8,6 +8,7 @@ Applications can use the provided default models or extend the abstract
 mixins to define their own models while keeping compatibility with Qulf.
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, ClassVar
 
@@ -37,6 +38,8 @@ from qulf.types import (
 from qulf.types import (
     User as QulfUserType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class UserMixin(SQLModel):
@@ -208,6 +211,10 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
         for table_name, columns in custom_columns.items():
             model = self.models.get(table_name)
             if not model:
+                logger.warning(
+                    "Unknown table '%s' in custom_columns; skipping injection",
+                    table_name,
+                )
                 continue
 
             for col_name, col_type in columns.items():
@@ -220,6 +227,11 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
                     # Otherwise, use the escape hatch object they passed natively
                     else:
                         setattr(model, col_name, col_type)
+                    logger.debug(
+                        "Injected custom column '%s.%s' on SQLModel model",
+                        table_name,
+                        col_name,
+                    )
 
     async def get_user_by_email(self, email: str) -> UserWithPassword | None:
         async with self.session_maker() as session:
@@ -268,6 +280,9 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
                 else:
                     db_user.deleted_at = datetime.now(timezone.utc)
                 await session.commit()
+                logger.debug("Deleted user id=%s strategy=%s", user_id, strategy.value)
+            else:
+                logger.debug("Delete skipped; user id=%s not found", user_id)
 
     async def create_user(
         self, user_data: UserCreate, hashed_password: str
@@ -283,6 +298,7 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             session.add(new_user)
             await session.commit()
             await session.refresh(new_user)
+            logger.debug("Created user id=%s", new_user.id)
             return QulfUserType.model_validate(self._to_dict(new_user))
 
     async def update_user(
@@ -294,6 +310,7 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             )
             user = result.scalars().first()
             if not user:
+                logger.warning("Cannot update user id=%s: not found", user_id)
                 raise ValueError("User not found")
 
             for field, value in update_data.items():
@@ -303,6 +320,9 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
 
             await session.commit()
             await session.refresh(user)
+            logger.debug(
+                "Updated user id=%s fields=%s", user_id, list(update_data.keys())
+            )
             return QulfUserType.model_validate(self._to_dict(user))
 
     async def create_session(
@@ -403,7 +423,9 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             await session.commit()
 
             deleted_tokens = list(result.scalars().all())
-
+            logger.debug(
+                "Deleted %d session(s) for user_id=%s", len(deleted_tokens), user_id
+            )
             return deleted_tokens
 
     async def create_account(self, account_data: AccountCreate) -> QulfAccountType:
@@ -508,6 +530,11 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             role_id = result.scalar_one_or_none()
 
             if not role_id:
+                logger.warning(
+                    "Cannot assign role '%s' to user_id=%s: role not found",
+                    role_name,
+                    user_id,
+                )
                 raise ValueError(f"Role '{role_name}' does not exist.")
 
             # Create the link model instance
@@ -515,9 +542,15 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             session.add(link)
             try:
                 await session.commit()
+                logger.debug("Assigned role '%s' to user_id=%s", role_name, user_id)
             except IntegrityError:
                 # Already assigned, perfectly fine!
                 await session.rollback()
+                logger.debug(
+                    "Role '%s' already assigned to user_id=%s; rolled back",
+                    role_name,
+                    user_id,
+                )
 
     async def remove_role_from_user(self, user_id: str | int, role_name: str) -> None:
         async with self.session_maker() as session:
@@ -543,6 +576,11 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
                 )
             ).scalar_one_or_none()
             if not role_id:
+                logger.warning(
+                    "Cannot grant permission '%s' to role '%s': role not found",
+                    permission_name,
+                    role_name,
+                )
                 raise ValueError(f"Role '{role_name}' does not exist.")
 
             perm_id = (
@@ -553,14 +591,27 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
                 )
             ).scalar_one_or_none()
             if not perm_id:
+                logger.warning(
+                    "Cannot grant permission '%s' to role '%s': permission not found",
+                    permission_name,
+                    role_name,
+                )
                 raise ValueError(f"Permission '{permission_name}' does not exist.")
 
             link = RolePermissionLink(role_id=role_id, permission_id=perm_id)
             session.add(link)
             try:
                 await session.commit()
+                logger.debug(
+                    "Granted permission '%s' to role '%s'", permission_name, role_name
+                )
             except IntegrityError:
                 await session.rollback()
+                logger.debug(
+                    "Permission '%s' already granted to role '%s'; rolled back",
+                    permission_name,
+                    role_name,
+                )
 
     async def get_user_roles(self, user_id: str | int) -> list[Role]:
         async with self.session_maker() as session:
@@ -613,6 +664,7 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             session.add(row)
             await session.commit()
             await session.refresh(row)
+            logger.debug("Created passkey id=%s for user_id=%s", row.id, data.user_id)
             return PasskeyCredential.model_validate(self._to_dict(row))
 
     async def get_passkeys_by_user(self, user_id: str | int) -> list[PasskeyCredential]:
@@ -666,4 +718,6 @@ class SQLModelAdapter(DatabaseAdapter, SchemaAdapter):
             result = await session.execute(stmt)
             await session.commit()
             rowcount = getattr(result, "rowcount", 0)
-            return bool(rowcount and rowcount > 0)
+            deleted = bool(rowcount and rowcount > 0)
+            logger.debug("Deleted passkey deleted=%s", deleted)
+            return deleted

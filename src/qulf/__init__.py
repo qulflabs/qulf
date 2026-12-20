@@ -1,3 +1,4 @@
+import logging as _logging
 from importlib.metadata import PackageNotFoundError, version
 
 from qulf.adapters.base import DatabaseAdapter
@@ -35,6 +36,8 @@ from qulf.types import (
     UserUpdate,
     UserWithPassword,
 )
+
+_logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
 try:
     __version__ = version("qulf")

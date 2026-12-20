@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Callable, Coroutine
 from functools import wraps
 from typing import Any, Literal, cast
@@ -19,6 +20,8 @@ from qulf.frameworks import (
 )
 from qulf.routing import QulfRequest
 from qulf.types import Session, User, UserCreate
+
+logger = logging.getLogger(__name__)
 
 
 def _get_client_ip(request: HttpRequest) -> str | None:
@@ -100,6 +103,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             user = await auth.sign_up(user_data)
             return JsonResponse(user.model_dump())
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Sign-up failed: %s", e)
             return JsonResponse({"detail": str(e)}, status=400)
 
     async def sign_in(request: HttpRequest) -> JsonResponse:
@@ -116,14 +120,15 @@ def serve_qulf(auth: Qulf) -> list[Any]:
                 payload.email, payload.password, ip, user_agent
             )
         except Requires2FAError as e:
+            logger.debug("Sign-in requires 2FA")
             return JsonResponse(
                 {"detail": "2FA required", "temp_token": e.temp_token}, status=401
             )
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Sign-in failed: %s", e)
             return JsonResponse({"detail": str(e)}, status=400)
 
         response = JsonResponse({"message": "Signed in successfully"})
-        print("Same site:", auth.config.cookies.same_site)
         response.set_cookie(
             key=auth.config.cookies.name,
             value=session.token,
@@ -131,11 +136,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             secure=auth.config.cookies.secure,
             samesite=cast(
                 Literal["Lax", "None", "Strict"],
-                (
-                    auth.config.cookies.same_site.capitalize()
-                    if auth.config.cookies.same_site
-                    else "Lax"
-                ),
+                auth.config.cookies.same_site.capitalize(),
             ),
         )
         return response
@@ -174,6 +175,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             await auth.generate_password_reset_token(body["email"])
             return JsonResponse({"message": "Reset link generated successfully"})
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Forgot-password failed: %s", e)
             return JsonResponse({"detail": str(e)}, status=400)
 
     async def reset_password(request: HttpRequest) -> JsonResponse:
@@ -185,6 +187,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             await auth.reset_password(validated_body.token, validated_body.new_password)
             return JsonResponse({"message": "Password reset successfully"})
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Reset-password failed: %s", e)
             return JsonResponse({"detail": str(e)}, status=400)
 
     async def verify_email(request: HttpRequest) -> JsonResponse:
@@ -196,6 +199,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             await auth.verify_email(validated_body.token)
             return JsonResponse({"message": "Email verified successfully"})
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Verify-email failed: %s", e)
             return JsonResponse({"detail": str(e)}, status=400)
 
     # AUTHENTICATED ROUTES
@@ -211,6 +215,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             )
             return JsonResponse({"message": "Password changed"})
         except (ValueError, ValidationError, QulfException) as e:
+            logger.debug("Change-password failed: %s", e)
             status_code = 401 if str(e) == "Unauthorized" else 400
             return JsonResponse({"detail": str(e)}, status=status_code)
 
@@ -226,6 +231,7 @@ def serve_qulf(auth: Qulf) -> list[Any]:
             response.delete_cookie(key=auth.config.cookies.name, path="/")
             return response
         except QulfException as e:
+            logger.debug("Delete-account failed: %s", e)
             status_code = 401 if str(e) == "Unauthorized" else 400
             return JsonResponse({"detail": str(e)}, status=status_code)
 
@@ -261,6 +267,13 @@ def serve_qulf(auth: Qulf) -> list[Any]:
 
                         for role in qulf_route.require_roles:
                             if not await auth.has_role(user, role):
+                                logger.warning(
+                                    "Access denied for user_id=%s on %s: "
+                                    "missing role '%s'",
+                                    user.id,
+                                    request.path,
+                                    role,
+                                )
                                 return JsonResponse(
                                     {"detail": f"Missing required role: '{role}'"},
                                     status=403,
@@ -268,6 +281,13 @@ def serve_qulf(auth: Qulf) -> list[Any]:
 
                         for perm in qulf_route.require_permissions:
                             if not await auth.has_permission(user, perm):
+                                logger.warning(
+                                    "Access denied for user_id=%s on %s: "
+                                    "missing permission '%s'",
+                                    user.id,
+                                    request.path,
+                                    perm,
+                                )
                                 return JsonResponse(
                                     {
                                         "detail": "Missing required permission: "
@@ -282,7 +302,10 @@ def serve_qulf(auth: Qulf) -> list[Any]:
                         except Exception:
                             # delegate validation to the Plugin layer
                             # and prevent unhandled 500 Server Errors.
-                            pass
+                            logger.debug(
+                                "Invalid or empty JSON body on %s; using empty dict",
+                                request.path,
+                            )
 
                     qulf_request = QulfRequest(
                         body=body,
@@ -327,6 +350,12 @@ def serve_qulf(auth: Qulf) -> list[Any]:
 
             # Remove leading slash for Django pathing
             route_path = qulf_route.path.lstrip("/")
+            logger.debug(
+                "Mounted Django plugin route %s %s (plugin=%s)",
+                [m.value for m in qulf_route.methods],
+                route_path,
+                plugin.name,
+            )
             urlpatterns.append(
                 path(route_path, csrf_exempt(make_view(qulf_route.handler)))
             )
@@ -352,6 +381,11 @@ def requires_role(
             if mode == "all":
                 for role in roles_list:
                     if not await auth.has_role(user, role):
+                        logger.warning(
+                            "Access denied for user_id=%s: missing role '%s'",
+                            user.id,
+                            role,
+                        )
                         return JsonResponse(
                             {"detail": f"Missing required role: '{role}'"}, status=403
                         )
@@ -362,6 +396,11 @@ def requires_role(
                         has_any = True
                         break
                 if not has_any:
+                    logger.warning(
+                        "Access denied for user_id=%s: requires one of roles %s",
+                        user.id,
+                        roles_list,
+                    )
                     return JsonResponse(
                         {"detail": f"Requires at least one role from: {roles_list}"},
                         status=403,
@@ -393,6 +432,11 @@ def requires_permission(
             if mode == "all":
                 for perm in perms_list:
                     if not await auth.has_permission(user, perm):
+                        logger.warning(
+                            "Access denied for user_id=%s: missing permission '%s'",
+                            user.id,
+                            perm,
+                        )
                         return JsonResponse(
                             {"detail": f"Missing required permission: '{perm}'"},
                             status=403,
@@ -404,6 +448,11 @@ def requires_permission(
                         has_any = True
                         break
                 if not has_any:
+                    logger.warning(
+                        "Access denied for user_id=%s: requires one of permissions %s",
+                        user.id,
+                        perms_list,
+                    )
                     return JsonResponse(
                         {
                             "detail": "Requires at least one permission from: "

@@ -1,3 +1,4 @@
+import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Protocol
@@ -15,6 +16,19 @@ from qulf.types import (
     UserCreate,
     UserWithPassword,
 )
+
+
+def _safe_log(target_logger: logging.Logger, level: int, msg: str, *args: Any) -> None:
+    """Emit a diagnostic record without interrupting adapter execution."""
+    try:
+        if level == logging.DEBUG:
+            target_logger.debug(msg, *args, stacklevel=2)
+        elif level == logging.WARNING:
+            target_logger.warning(msg, *args, stacklevel=2)
+        else:
+            target_logger.log(level, msg, *args, stacklevel=2)
+    except Exception:
+        pass
 
 
 class SchemaAdapter(Protocol):

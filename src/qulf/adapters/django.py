@@ -17,7 +17,7 @@ from django.db import IntegrityError, models
 from django.db.models import Field
 from django.utils import timezone
 
-from qulf.adapters.base import DatabaseAdapter, SchemaAdapter
+from qulf.adapters.base import DatabaseAdapter, SchemaAdapter, _safe_log
 from qulf.config import DeletionStrategy
 from qulf.exceptions import QulfException
 from qulf.types import (
@@ -344,7 +344,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         for table_name, columns in custom_columns.items():
             model = models_map.get(table_name)
             if not model:
-                logger.warning(
+                _safe_log(
+                    logger,
+                    logging.WARNING,
                     "Unknown table '%s' in custom_columns; skipping injection",
                     table_name,
                 )
@@ -368,7 +370,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
                     field = models.JSONField(null=True, blank=True)
 
                 field.contribute_to_class(model, col_name)
-                logger.debug(
+                _safe_log(
+                    logger,
+                    logging.DEBUG,
                     "Injected custom column '%s.%s' on Django model",
                     table_name,
                     col_name,
@@ -410,10 +414,14 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             db_user: Any = await self.user_model.objects.acreate(
                 **dump, hashed_password=hashed_password
             )
-            logger.debug("Created user id=%s", db_user.id)
+            _safe_log(logger, logging.DEBUG, "Created user id=%s", db_user.id)
             return self._to_pydantic_user(db_user)
         except IntegrityError:
-            logger.warning("Failed to create user: integrity constraint violation")
+            _safe_log(
+                logger,
+                logging.WARNING,
+                "Failed to create user: integrity constraint violation",
+            )
             raise QulfException("User already exists")
         except QulfException as e:
             raise e
@@ -423,24 +431,42 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     ) -> QulfUserType:
         user: Any = await self.user_model.objects.filter(id=user_id).afirst()
         if not user:
-            logger.warning("Cannot update user id=%s: not found", user_id)
+            _safe_log(
+                logger,
+                logging.WARNING,
+                "Cannot update user id=%s: not found",
+                user_id,
+            )
             raise ValueError("User not found")
         for field, value in update_data.items():
             setattr(user, field, value)
         await user.asave()
-        logger.debug("Updated user id=%s fields=%s", user_id, list(update_data.keys()))
+        _safe_log(
+            logger,
+            logging.DEBUG,
+            "Updated user id=%s fields=%s",
+            user_id,
+            list(update_data.keys()),
+        )
         return self._to_pydantic_user(user)
 
     async def delete_user(self, user_id: str | int, strategy: DeletionStrategy) -> bool:
         user: Any = await self.user_model.objects.filter(id=user_id).afirst()
         if not user:
-            logger.debug("Delete skipped; user id=%s not found", user_id)
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Delete skipped; user id=%s not found",
+                user_id,
+            )
             return False
 
         if strategy == DeletionStrategy.HARD:
             deleted_count, _ = await user.adelete()
             deleted = bool(deleted_count > 0)  # used bool to silence mypy
-            logger.debug(
+            _safe_log(
+                logger,
+                logging.DEBUG,
                 "Deleted user id=%s strategy=%s deleted=%s",
                 user_id,
                 strategy.value,
@@ -450,7 +476,13 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         else:
             user.deleted_at = timezone.now()
             await user.asave(update_fields=["deleted_at"])
-            logger.debug("Deleted user id=%s strategy=%s", user_id, strategy.value)
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Deleted user id=%s strategy=%s",
+                user_id,
+                strategy.value,
+            )
             return True
 
     # SESSION MANAGEMENT
@@ -515,8 +547,12 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
         deleted_tokens = await sync_to_async(_get_tokens)()
         if deleted_tokens:
             await self.session_model.objects.filter(token__in=deleted_tokens).adelete()
-        logger.debug(
-            "Deleted %d session(s) for user_id=%s", len(deleted_tokens), user_id
+        _safe_log(
+            logger,
+            logging.DEBUG,
+            "Deleted %d session(s) for user_id=%s",
+            len(deleted_tokens),
+            user_id,
         )
         return deleted_tokens
 
@@ -590,7 +626,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     async def assign_role_to_user(self, user_id: str | int, role_name: str) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
         if not role:
-            logger.warning(
+            _safe_log(
+                logger,
+                logging.WARNING,
                 "Cannot assign role '%s' to user_id=%s: role not found",
                 role_name,
                 user_id,
@@ -599,13 +637,22 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
 
         try:
             await self.user_role_model.objects.acreate(user_id=user_id, role_id=role.id)
-            logger.debug("Assigned role '%s' to user_id=%s", role_name, user_id)
-        except IntegrityError:
-            logger.debug(
-                "Role '%s' already assigned to user_id=%s; skipping",
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Assigned role '%s' to user_id=%s",
                 role_name,
                 user_id,
-            )  # Already assigned
+            )
+        except IntegrityError as exc:
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Failed to assign role '%s' to user_id=%s (%s); skipping",
+                role_name,
+                user_id,
+                type(exc).__name__,
+            )
 
     async def remove_role_from_user(self, user_id: str | int, role_name: str) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
@@ -619,7 +666,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
     ) -> None:
         role: Any = await self.role_model.objects.filter(name=role_name).afirst()
         if not role:
-            logger.warning(
+            _safe_log(
+                logger,
+                logging.WARNING,
                 "Cannot grant permission '%s' to role '%s': role not found",
                 permission_name,
                 role_name,
@@ -630,7 +679,9 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             name=permission_name
         ).afirst()
         if not permission:
-            logger.warning(
+            _safe_log(
+                logger,
+                logging.WARNING,
                 "Cannot grant permission '%s' to role '%s': permission not found",
                 permission_name,
                 role_name,
@@ -641,15 +692,22 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             await self.role_permission_model.objects.acreate(
                 role_id=role.id, permission_id=permission.id
             )
-            logger.debug(
-                "Granted permission '%s' to role '%s'", permission_name, role_name
-            )
-        except IntegrityError:
-            logger.debug(
-                "Permission '%s' already granted to role '%s'; skipping",
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Granted permission '%s' to role '%s'",
                 permission_name,
                 role_name,
-            )  # Already assigned
+            )
+        except IntegrityError as exc:
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Failed to grant permission '%s' to role '%s' (%s); skipping",
+                permission_name,
+                role_name,
+                type(exc).__name__,
+            )
 
     async def get_user_roles(self, user_id: str | int) -> list[QulfRoleType]:
         def _get_roles() -> list[Any]:
@@ -689,8 +747,12 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             sign_count=data.sign_count,
             name=data.name,
         )
-        logger.debug(
-            "Created passkey id=%s for user_id=%s", db_passkey.id, data.user_id
+        _safe_log(
+            logger,
+            logging.DEBUG,
+            "Created passkey id=%s for user_id=%s",
+            db_passkey.id,
+            data.user_id,
         )
         return self._to_pydantic_passkey(db_passkey)
 
@@ -728,5 +790,5 @@ class DjangoORMAdapter(DatabaseAdapter, SchemaAdapter):
             credential_id=credential_id
         ).adelete()
         deleted = deleted_count > 0
-        logger.debug("Deleted passkey deleted=%s", deleted)
+        _safe_log(logger, logging.DEBUG, "Deleted passkey deleted=%s", deleted)
         return deleted

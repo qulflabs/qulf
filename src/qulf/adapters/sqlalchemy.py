@@ -28,7 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from qulf.adapters.base import DatabaseAdapter, SchemaAdapter
+from qulf.adapters.base import DatabaseAdapter, SchemaAdapter, _safe_log
 from qulf.config import DeletionStrategy
 from qulf.types import (
     Account as QulfAccountType,
@@ -270,7 +270,9 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
         for table_name, columns in custom_columns.items():
             model = self.models.get(table_name)
             if not model:
-                logger.warning(
+                _safe_log(
+                    logger,
+                    logging.WARNING,
                     "Unknown table '%s' in custom_columns; skipping injection",
                     table_name,
                 )
@@ -283,7 +285,9 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
                         setattr(model, col_name, mapped_column(sa_type, nullable=True))
                     else:
                         setattr(model, col_name, col_type)
-                    logger.debug(
+                    _safe_log(
+                        logger,
+                        logging.DEBUG,
                         "Injected custom column '%s.%s' on SQLAlchemy model",
                         table_name,
                         col_name,
@@ -343,7 +347,7 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             session.add(new_user)
             await session.commit()
             await session.refresh(new_user)
-            logger.debug("Created user id=%s", new_user.id)
+            _safe_log(logger, logging.DEBUG, "Created user id=%s", new_user.id)
             return QulfUserType.model_validate(self._to_dict(new_user))
 
     async def update_user(
@@ -366,7 +370,12 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             )
             user = result.scalars().first()
             if not user:
-                logger.warning("Cannot update user id=%s: not found", user_id)
+                _safe_log(
+                    logger,
+                    logging.WARNING,
+                    "Cannot update user id=%s: not found",
+                    user_id,
+                )
                 raise ValueError("User not found")
 
             for field, value in update_data.items():
@@ -374,8 +383,12 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
 
             await session.commit()
             await session.refresh(user)
-            logger.debug(
-                "Updated user id=%s fields=%s", user_id, list(update_data.keys())
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Updated user id=%s fields=%s",
+                user_id,
+                list(update_data.keys()),
             )
             return QulfUserType.model_validate(self._to_dict(user))
 
@@ -393,7 +406,13 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
                     .values(deleted_at=datetime.now(timezone.utc))
                 )
                 await session.commit()
-            logger.debug("Deleted user id=%s strategy=%s", user_id, strategy.value)
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Deleted user id=%s strategy=%s",
+                user_id,
+                strategy.value,
+            )
 
     async def create_session(
         self,
@@ -485,8 +504,12 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             await session.commit()
 
             deleted_tokens = list(result.scalars().all())
-            logger.debug(
-                "Deleted %d session(s) for user_id=%s", len(deleted_tokens), user_id
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Deleted %d session(s) for user_id=%s",
+                len(deleted_tokens),
+                user_id,
             )
             return deleted_tokens
 
@@ -599,7 +622,9 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             role_id = result.scalar_one_or_none()
 
             if not role_id:
-                logger.warning(
+                _safe_log(
+                    logger,
+                    logging.WARNING,
                     "Cannot assign role '%s' to user_id=%s: role not found",
                     role_name,
                     user_id,
@@ -611,13 +636,22 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
                     insert(user_role).values(user_id=user_id, role_id=role_id)
                 )
                 await session.commit()
-                logger.debug("Assigned role '%s' to user_id=%s", role_name, user_id)
-            except Exception:
-                logger.debug(
-                    "Role '%s' already assigned to user_id=%s; skipping",
+                _safe_log(
+                    logger,
+                    logging.DEBUG,
+                    "Assigned role '%s' to user_id=%s",
                     role_name,
                     user_id,
-                )  # Already assigned
+                )
+            except Exception as exc:
+                _safe_log(
+                    logger,
+                    logging.DEBUG,
+                    "Failed to assign role '%s' to user_id=%s (%s); skipping",
+                    role_name,
+                    user_id,
+                    type(exc).__name__,
+                )
 
     async def remove_role_from_user(self, user_id: str | int, role_name: str) -> None:
         """Remove a link from the user_role mapping table."""
@@ -648,7 +682,9 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             role_id = result.scalar_one_or_none()
 
             if not role_id:
-                logger.warning(
+                _safe_log(
+                    logger,
+                    logging.WARNING,
                     "Cannot grant permission '%s' to role '%s': role not found",
                     permission_name,
                     role_name,
@@ -663,7 +699,9 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             permission_id = result.scalar_one_or_none()
 
             if not permission_id:
-                logger.warning(
+                _safe_log(
+                    logger,
+                    logging.WARNING,
                     "Cannot grant permission '%s' to role '%s': permission not found",
                     permission_name,
                     role_name,
@@ -677,15 +715,22 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
                     )
                 )
                 await session.commit()
-                logger.debug(
-                    "Granted permission '%s' to role '%s'", permission_name, role_name
-                )
-            except Exception:
-                logger.debug(
-                    "Permission '%s' already granted to role '%s'; skipping",
+                _safe_log(
+                    logger,
+                    logging.DEBUG,
+                    "Granted permission '%s' to role '%s'",
                     permission_name,
                     role_name,
-                )  # Already assigned
+                )
+            except Exception as exc:
+                _safe_log(
+                    logger,
+                    logging.DEBUG,
+                    "Failed to grant permission '%s' to role '%s' (%s); skipping",
+                    permission_name,
+                    role_name,
+                    type(exc).__name__,
+                )
 
     async def get_user_roles(self, user_id: str | int) -> list[Role]:
         """Fetch all roles directly assigned to a user."""
@@ -736,7 +781,13 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             session.add(row)
             await session.commit()
             await session.refresh(row)
-            logger.debug("Created passkey id=%s for user_id=%s", row.id, data.user_id)
+            _safe_log(
+                logger,
+                logging.DEBUG,
+                "Created passkey id=%s for user_id=%s",
+                row.id,
+                data.user_id,
+            )
             return PasskeyCredential.model_validate(self._to_dict(row))
 
     async def get_passkeys_by_user(self, user_id: str | int) -> list[PasskeyCredential]:
@@ -791,5 +842,5 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
             await session.commit()
             rowcount = getattr(result, "rowcount", 0)
             deleted = bool(rowcount and rowcount > 0)
-            logger.debug("Deleted passkey deleted=%s", deleted)
+            _safe_log(logger, logging.DEBUG, "Deleted passkey deleted=%s", deleted)
             return deleted

@@ -375,7 +375,7 @@ class SQLAlchemyAdapter(DatabaseAdapter, SchemaAdapter):
                     .where(self.user_model.id == user_id)
                     .values(deleted_at=datetime.now(timezone.utc))
                 )
-                await session.commit()
+            await session.commit()
 
     async def create_session(
         self,
